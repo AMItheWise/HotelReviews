@@ -6,6 +6,10 @@ from src.exporters import export_data, get_processed_hotel_ids
 from src.config import LOGS_DIR
 
 def setup_logging():
+    # Handle Windows console encoding errors for international characters
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='replace')
+
     log_file = LOGS_DIR / "scrape.log"
     logging.basicConfig(
         level=logging.INFO,

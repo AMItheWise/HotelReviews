@@ -23,22 +23,81 @@ class OverpassHotelDiscovery(HotelDiscoverySource):
         response.raise_for_status()
         return response.json()
 
+    def _get_area_id(self, city: str, country: str) -> str:
+        """Resolve OSM Area ID via Nominatim for better international support."""
+        logger.info(f"Resolving area ID for {city}, {country} via Nominatim...")
+        url = "https://nominatim.openstreetmap.org/search"
+        params = {
+            "q": f"{city}, {country}",
+            "format": "json",
+            "limit": 5
+        }
+        try:
+            # We use a custom UA as required by Nominatim usage policy
+            headers = HEADERS.copy()
+            headers["User-Agent"] = "HotelExtractionTestBot/1.0"
+            response = requests.get(url, params=params, headers=headers, timeout=10)
+            response.raise_for_status()
+            data = response.json()
+            if not data:
+                return None
+            
+            # Prefer relations, then ways, then nodes
+            for osm_type in ["relation", "way", "node"]:
+                for res in data:
+                    if res.get("osm_type") == osm_type:
+                        osm_id = int(res.get("osm_id"))
+                        if osm_type == "relation":
+                            return str(osm_id + 3600000000)
+                        else:
+                            return str(osm_id + 2400000000)
+            
+            # Last resort: first result
+            res = data[0]
+            osm_id = int(res.get("osm_id"))
+            if res.get("osm_type") == "relation":
+                return str(osm_id + 3600000000)
+            else:
+                return str(osm_id + 2400000000)
+                
+        except Exception as e:
+            logger.warning(f"Nominatim lookup failed: {e}")
+            return None
+
     def search_hotels(self, city: str, country: str, limit: int) -> List[HotelRecord]:
         logger.info(f"Searching for hotels in {city}, {country} via Overpass API (limit: {limit})")
         
-        # Overpass query to find nodes/ways with tourism=hotel in the bounding area
-        # We use a bounding box for NYC approximately. Alternatively we can use geocodeArea.
-        # But for reliability, we use a generic geocodeArea for the city.
-        query = f"""
-        [out:json][timeout:25];
-        area[name="{city}"]->.searchArea;
-        (
-          node["tourism"="hotel"](area.searchArea);
-          way["tourism"="hotel"](area.searchArea);
-          relation["tourism"="hotel"](area.searchArea);
-        );
-        out center {limit};
-        """
+        # Use Nominatim to get a precise Area ID. This handles international names
+        # like İstanbul or München much better than simple string matching.
+        area_id = self._get_area_id(city, country)
+        
+        if area_id:
+            logger.info(f"Using resolved Area ID: {area_id}")
+            query = f"""
+            [out:json][timeout:60];
+            area({area_id})->.searchArea;
+            (
+              node["tourism"="hotel"](area.searchArea);
+              way["tourism"="hotel"](area.searchArea);
+              relation["tourism"="hotel"](area.searchArea);
+            );
+            out center {limit};
+            """
+        else:
+            logger.warning("Could not resolve Area ID, falling back to name-based search.")
+            query = f"""
+            [out:json][timeout:60];
+            (
+              area[name="{city}"];
+              area["name:en"="{city}"];
+            )->.searchArea;
+            (
+              node["tourism"="hotel"](area.searchArea);
+              way["tourism"="hotel"](area.searchArea);
+              relation["tourism"="hotel"](area.searchArea);
+            );
+            out center {limit};
+            """
         
         try:
             data = self._fetch_overpass_data(query)
